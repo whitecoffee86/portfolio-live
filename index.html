@@ -2157,7 +2157,7 @@ function usOpenBefore(ms){
   return Date.UTC(y.getUTCFullYear(),y.getUTCMonth(),y.getUTCDate(),9,30) - nyOff(noon);
 }
 const hm = ms => new Date(ms+9*36e5).toISOString().slice(11,16);
-/* ⏰ '오늘' = 미국 하루 한 사이클의 시작부터 지금까지. 자르는 시각 = 뉴욕 20:00(애프터마켓 종료 = 토스 데이마켓 개장)
+/* ⏰ '오늘' = 미국 하루 한 사이클의 시작부터 지금까지. 자르는 시각 = 뉴욕 20:00(나스닥 23시간 거래의 하루 1시간 쉬는 시간 20:00~21:00 시작)
    → 한국 09:00(서머타임) / 10:00(겨울), 서머타임 자동. '어제' = 그 전 사이클(전날 같은 시각 → 오늘 같은 시각). */
 function nyAt(y,m,d,h){ const u=Date.UTC(y,m-1,d,h); let t=u-nyOff(u); return u-nyOff(t); }
 function nine(ms){   // ms 이전(포함) 가장 최근 뉴욕 20:00
@@ -2301,13 +2301,17 @@ function renderDiv(anim){
     +(CAST?'':`<span class="chip ${pre>lim*.8?'warn':''}">금융소득 2천만 한도 <b>${(pre/lim*100).toFixed(1)}%</b></span>`);
 }
 
-/* ── 📈 지금 시세: ETF는 수집기 15분 스냅샷, 코인은 업비트 웹소켓 실시간 ── */
+/* ── 📈 지금 시세: ETF는 네이버(정규장·프리·애프터·야간, 23시간) → 안 되면 수집기 15분 스냅샷, 코인은 업비트 웹소켓 실시간 ── */
 const LIVE={}; let WS=null, WSOK=false;
 function usMarket(){
   const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date()).map(x=>[x.type,x.value]));
-  const m=(+p.hour%24)*60+(+p.minute);
-  if(p.weekday==='Sat'||p.weekday==='Sun') return ['휴장',''];
-  if(m>=570&&m<960) return ['정규장','live']; if(m>=240&&m<570) return ['프리마켓','pre']; if(m>=960&&m<1200) return ['애프터마켓','pre']; return ['휴장',''];
+  const m=(+p.hour%24)*60+(+p.minute), wd=p.weekday;
+  /* 나스닥 23/5(2026-12-07~): 일 21:00 ~ 금 20:00(뉴욕), 매일 20:00~21:00만 쉼. 21:00 이후 거래는 다음 거래일 몫 */
+  if(wd==='Sat'||(wd==='Sun'&&m<1260)||(wd==='Fri'&&m>=1200)) return ['휴장',''];
+  if(m>=1200&&m<1260) return ['쉬는 시간',''];
+  const nyd=new Date(Date.now()+nyOff(Date.now())).toISOString().slice(0,10), td=m>=1260?addDay(nyd,1):nyd;
+  if(!isTD(td)) return ['휴장',''];
+  if(m>=570&&m<960) return ['정규장','live']; if(m>=240&&m<570) return ['프리마켓','pre']; if(m>=960&&m<1200) return ['애프터마켓','pre']; return ['야간','pre'];
 }
 function quoteSyms(){ const T=Object.keys(S.config.targets||{}), hs=S.holdings.map(h=>h.sym); return [...T.filter(k=>hs.includes(k)), ...hs.filter(k=>!T.includes(k))]; }
 const fmtPx=(h,p)=> h.ccy==='USD' ? '$'+p.toFixed(2) : Math.round(p).toLocaleString('ko-KR');
@@ -2323,7 +2327,7 @@ function quoteTile(sym){
   const vals=(S.intraday||[]).map(x=>x.p&&x.p[sym]).filter(v=>v!=null); if(L) vals.push(p);
   const col=r>=0?'var(--up)':'var(--down)';
   return `<button class="qt ${L?'live':''}" data-q="${sym}" type="button">
-    <span class="qt-h">${EMO[sym]||'•'} ${sym}<small>${L?(L.src==='naver'?'네이버 실시간':'실시간'):coin?'업비트':'토스'}</small></span>
+    <span class="qt-h">${EMO[sym]||'•'} ${sym}<small>${L?(L.src==='naver'?'네이버 '+(L.ses||'실시간'):'실시간'):coin?'업비트':'토스'}</small></span>
     <span class="qt-p" data-px>${fmtPx(h,p)}</span>
     <span class="qt-r"><span>${coin?'원':'≈ '+man(p*S.fx.rate)+'원'}</span><span class="chg ${sgn(r)}" data-chg>${pct(r,2)}</span></span>
     <span class="qt-r"><span>평단 대비</span><b class="${sgn(p/h.avg-1)}" style="font:600 12px var(--f-num)">${h.avg?pct(p/h.avg-1):'-'}</b></span>
@@ -2334,7 +2338,7 @@ function renderQuotes(){
   const [us,cls]=usMarket(), fx=S.fx.rate, fxs=(S.intraday||[]).map(x=>x.fx).filter(Boolean);
   const fx24=(S.intraday||[]).find(x=>Date.now()-Date.parse(x.t)<=24*36e5&&x.fx), fr=fx24?fx/fx24.fx-1:0;
   const lf=LFX&&FXA, lfr=lf?LFX.c:null;
-  $('#mktChips').innerHTML=`<span class="chip ${cls}">🇺🇸 ${us}${QOK&&cls==='live'?' · 30초':''}</span><span class="chip ${QOK?'live':''}">📡 ETF·환율 ${QOK?'네이버':'15분마다'}</span><span class="chip ${WSOK?'live':''}">🪙 ${WSOK?'실시간':'15분마다'}</span>`;
+  $('#mktChips').innerHTML=`<span class="chip ${cls}">🇺🇸 ${us}${QOK&&cls?' · 30초':''}</span><span class="chip ${QOK?'live':''}">📡 ETF·환율 ${QOK?'네이버':'15분마다'}</span><span class="chip ${WSOK?'live':''}">🪙 ${WSOK?'실시간':'15분마다'}</span>`;
   $('#qgrid').innerHTML=quoteSyms().map(quoteTile).join('')+`<div class="qt"><span class="qt-h">💱 USD/KRW<small class="${lf?'nv':''}">${lf?'네이버':'토스'}</small></span><span class="qt-p">${fx.toFixed(1)}</span>
     <span class="qt-r"><span>${lf?'전일 대비':'원/달러'}</span><span class="chg ${sgn(lf?lfr:fr)}">${pct(lf?lfr:fr,2)}</span></span><span class="qt-r"><span>내 매입환율</span><b style="font:600 12px var(--f-num)">${myBuyFx()?myBuyFx().toFixed(0):'-'}</b></span>${qSpark(fxs.length>1?[...fxs.slice(0,-1),fx]:fxs, fr>=0?'var(--up)':'var(--down)')}</div>`;
 }
@@ -2402,12 +2406,15 @@ async function pollQuotes(){
       let ch=false;
       Object.entries(j.q||{}).forEach(([sym,q])=>{ if(!S0.holdings.some(h=>h.sym===sym)) return;
         if(q && q.p>0 && q.st==='OPEN'){ if(LIVE[sym]?.p!==q.p) ch=true; LIVE[sym]={p:q.p, r:q.r||0, t:Date.now(), src:'naver'}; }
+        else if(q && q.p>0 && q.xp>0 && q.xs && usMarket()[1]==='pre'){   // 정규장 밖: 네이버 시간외 가격(프리·애프터·야간)
+          const aft=/AFTER/i.test(q.xs), r=aft ? (1+(q.r||0))*(q.xp/q.p)-1 : q.xp/q.p-1;   // 애프터 = 전일 종가 대비, 야간·프리 = 직전 종가 대비
+          if(LIVE[sym]?.p!==q.xp) ch=true; LIVE[sym]={p:q.xp, r, t:Date.now(), src:'naver', ses:/OVERNIGHT/i.test(q.xs)?'야간':/PRE/i.test(q.xs)?'프리':aft?'애프터':'시간외'}; }
         else if(LIVE[sym]?.src==='naver'){ delete LIVE[sym]; ch=true; } });
       if(j.fx && j.fx.r>0){ if(!FXA) FXA=j.fx.r; if(LFX?.r!==j.fx.r) ch=true; LFX=j.fx; }
       const was=QOK; QOK=!!(j.q && Object.keys(j.q).length); if(ch||was!==QOK){ relive(); liveRender(); }
     }catch(e){ if(QOK){ QOK=false; renderQuotes(); } }
   }
-  QT=setTimeout(pollQuotes, usMarket()[1]==='live'?30000:120000);
+  QT=setTimeout(pollQuotes, usMarket()[1]?30000:120000);   // 장이 열려 있으면(23시간) 30초
 }
 
 
@@ -3357,7 +3364,7 @@ function renderLog(anim){
     ['🏡 이사 플랜 계산 가정','전체 목표 = 이사자금 + 이사 후 남길 금융자산이에요. 매일 적립 금액을 월로 바꿀 때 미국 ETF는 미국 영업일 월 21일, 코인은 월 30.4일로 계산해요. 지금 총자산에서 시작해 연 수익률을 월 복리로 나눠 붙이고, 세금·수수료·환율 변동은 빠진 참고치예요.'],
     ['🏁 시장과 대결은 어떻게 계산해요?','비교 시작일을 0%로 맞추고 각자의 누적 수익률을 그려요. 내 포트는 기준가(좌수법)라 적립한 돈은 수익률에 섞이지 않아요. S&P500은 과거 구간은 월말 지수, 실시간 구간은 SPY ETF 가격(배당 제외)을 이어 붙였고, 원화로 보기는 그날 환율을 곱해요. 두 구간을 잇는 며칠 동안의 S&P500 움직임은 0%로 봐요.'],
     ['🎲 이사 성공 확률은 어떻게 계산해요?','매달 적립을 이어간다고 보고, 수익률이 평균 주변에서 무작위로 흔들리는 미래를 1,000번 만들어요. 연 기대수익률과 변동성은 가정이라 바꿔가며 보세요. 「내 실적」 버튼은 요약 카드의 연평균 수익률(CAGR, 매일 갱신)과 완료된 달의 변동성으로 두 값을 채우고, 누른 뒤엔 열 때마다 최신 실적을 자동으로 반영해요. 기간이 짧으면 과하게 낙관적일 수 있어요.'],
-    ['☀️ \'오늘\'·\'어제\'는 언제 기준이에요?','미국장은 데이마켓 → 프리마켓 → 정규장 → 애프터마켓이 24시간 이어져서, 애프터마켓이 끝나고 데이마켓이 열리는 뉴욕 20:00에 하루를 잘라요. 한국 시간으로 서머타임엔 09:00, 겨울엔 10:00이고 자동으로 바뀌어요. 🌤️ 오늘 = 그 시각부터 지금까지(데이마켓 개장 움직임 포함), 🌙 어제 = 그 전 사이클(어젯밤 정규장·애프터마켓 포함) 총자산 변화예요. 기준 가격은 자르는 시각 정각에 찍힌 기록(애프터마켓이 끝난 가격)이라, 토·일·미국 휴장일엔 🇺🇸 미국 ETF 움직임이 0이에요(장이 닫힌 뒤 토스 가격이 늦게 몇 센트 바뀌어도 그 차이는 거래가 있었던 날로 보내요). 그사이 들어온 입금·출금은 빼고, %는 기준가(좌수법) 변화예요. 아래 줄의 🇺🇸 미국 ETF · 🪙 코인 · 💱 환율은 무엇 때문에 움직였는지 나눠 본 값이에요(지금 수량 기준이라 합계와 조금 다를 수 있어요). 일별 달력은 한국 시간 자정 기준이고, 보유 종목 카드의 \'오늘 손익\'은 증권사 값(미국 ETF는 직전 거래일)이라 서로 조금 달라요.'],
+    ['☀️ \'오늘\'·\'어제\'는 언제 기준이에요?','나스닥은 야간 → 프리마켓 → 정규장 → 애프터마켓이 하루 23시간 이어지고, 뉴욕 20:00~21:00 한 시간만 쉬어요. 그래서 거래가 멈추는 뉴욕 20:00에 하루를 잘라요. 한국 시간으로 서머타임엔 09:00, 겨울엔 10:00이고 자동으로 바뀌어요. 🌤️ 오늘 = 그 시각부터 지금까지(한국 낮 야간 거래 포함), 🌙 어제 = 그 전 사이클(어젯밤 정규장·애프터마켓 포함) 총자산 변화예요. 기준 가격은 자르는 시각 정각에 찍힌 기록(애프터마켓이 끝난 가격)이라, 토·일·미국 휴장일엔 🇺🇸 미국 ETF 움직임이 0이에요(장이 닫힌 뒤 토스 가격이 늦게 몇 센트 바뀌어도 그 차이는 거래가 있었던 날로 보내요). 그사이 들어온 입금·출금은 빼고, %는 기준가(좌수법) 변화예요. 아래 줄의 🇺🇸 미국 ETF · 🪙 코인 · 💱 환율은 무엇 때문에 움직였는지 나눠 본 값이에요(지금 수량 기준이라 합계와 조금 다를 수 있어요). 일별 달력은 한국 시간 자정 기준이고, 보유 종목 카드의 \'오늘 손익\'은 증권사 값(미국 ETF는 직전 거래일)이라 서로 조금 달라요.'],
     ['🧾 실현손익은 어떻게 잡혀요?','15분마다 토스 체결 내역과 수량·평단 변화를 같이 봐서 판 수량을 찾아요. 실현 손익 = 판 수량 × 판 가격 × 그때 환율 − 판 만큼의 원화 원금(평단 비례) − 매도 수수료예요. 15분 안에 팔고 다시 사도(수량이 달라도) 순변화가 아니라 실제로 판 수량으로 잡혀요(🧾 팔고 재매수). 체결 내역을 못 받으면 평단 변화로 거꾸로 풀어서 추정해요. 코인은 업비트 원화가 늘었을 때만 매도로 봐서 스테이킹 이동은 빠져요. 자동 기록 전에 판 손익은 리밸런싱 탭 🔍 자세히 보기에 넣으면 250만 공제 계산에 더해져요. 체결 가격·수수료와 15분 시세 차이 때문에 추정값이라, 신고는 증권사 양도세 내역으로 하세요.'],
     ['💵 배당은 어떻게 잡혀요?','토스 Open API에는 배당 내역 조회가 없어서, 15분마다 원화 입금 없이 달러 예수금만 늘어난 금액을 배당으로 봐요(3천 원 이상). 배당은 입금이 아니라 수익으로 처리해서 기준가에 반영돼요. 예상 배당은 지금 평가금액 × 종목별 대략 배당률 × (1 − 원천징수 15%)이고, 배당률·지급월은 config.json의 div_yield·div_months로 바꿀 수 있어요. 배당을 원화로 자동 환전받는 설정이면 입금으로 잡힐 수 있으니 dividends_extra에 직접 넣어주세요.'],
     ['📊 과거 월말 기록은 어떻게 이어 붙여요?','실시간 수집 전의 월말 자산·입출금 기록을 같은 좌수법으로 계산해요. 그달 입출금은 전월말 기준가로 좌수를 사고, 첫 달을 기준가 1,000으로 놓아요. 마지막 월말 자산과 실시간 첫 총액의 차이는 그 며칠의 운용 성과로 보고 이어 붙여요. 과거 구간은 월말 값만 있어서 그래프에서 점으로 표시되고, 월 중간에 있었던 낙폭은 보이지 않아요.'],
