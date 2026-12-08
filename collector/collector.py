@@ -108,6 +108,69 @@ def now_kst():
     return datetime.now(KST)
 
 
+# ───────────────────────── 미국장 시간 ─────────────────────────
+# 대시보드 index.html 의 USH 와 같은 목록(평일 휴장일)
+US_HOLIDAYS = {
+    "2025-01-01", "2025-01-09", "2025-01-20", "2025-02-17", "2025-04-18", "2025-05-26", "2025-06-19", "2025-07-04",
+    "2025-09-01", "2025-11-27", "2025-12-25",
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
+    "2026-11-26", "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06",
+    "2027-11-25", "2027-12-24",
+    "2028-01-17", "2028-02-21", "2028-04-14", "2028-05-29", "2028-06-19", "2028-07-04", "2028-09-04", "2028-11-23",
+    "2028-12-25",
+}
+try:
+    from zoneinfo import ZoneInfo
+    NY = ZoneInfo("America/New_York")
+except Exception:  # tzdata 없음 → 미국 동부 표준시로 근사(서머타임 1시간 어긋날 수 있음)
+    NY = timezone(timedelta(hours=-5))
+
+
+def us_trading_day(d):
+    return d.weekday() < 5 and d.isoformat() not in US_HOLIDAYS
+
+
+def us_session_open(ts):
+    """미국 ETF 가격이 살아 움직이는 시간인가(야간·프리·정규·애프터, 하루 23시간).
+    뉴욕 20:00~20:15(쉬는 시간 시작)과 주말·휴장일은 닫힘 — 이때 토스 lastPrice 는 애프터마켓이 아니라
+    '정규장 종가'로 돌아가요(예: 12-05 10:00 QQQM 266.95 → 269.57)."""
+    n = ts.astimezone(NY)
+    m = n.hour * 60 + n.minute
+    if m >= 20 * 60 + 15:   # 다음 거래일 야간장
+        return us_trading_day(n.date() + timedelta(days=1))
+    if m >= 20 * 60:
+        return False
+    return us_trading_day(n.date())
+
+
+def carry_us_prices(rows, state, ts):
+    """장이 닫힌 동안엔 미국 ETF 가격을 '마지막으로 거래되던 가격(애프터마켓 끝)'으로 유지.
+    토스는 장이 닫히면 정규장 종가를 돌려줘서, 그대로 쓰면 매일 10:00(뉴욕 20:00) 기록과 주말 기록만
+    애프터마켓 움직임이 빠진 값이 돼요 → 9:59의 '오늘'과 10:00 이후 '어제'가 그만큼 달라지고,
+    그 차이가 다음 날 '오늘'에 다시 들어가요."""
+    last = state.get("us_last_px")
+    if last is None:   # 처음: 지난 기록 중 장이 열려 있던 마지막 가격으로 시작
+        last = {}
+        for it in reversed(state.get("intraday", [])):
+            try:
+                if us_session_open(datetime.fromisoformat(it["t"])):
+                    last = {k: v for k, v in (it.get("p") or {}).items() if k not in ("BTC", "ETH")}
+                    break
+            except Exception:
+                continue
+        state["us_last_px"] = last
+    is_open = us_session_open(ts)
+    for r in rows:
+        if r.get("broker") != "toss" or r.get("ccy") != "USD" or not r.get("price"):
+            continue
+        if is_open or r["sym"] not in last:
+            if is_open:
+                last[r["sym"]] = r["price"]
+        else:
+            r["price"] = f(last[r["sym"]])
+
+
 # ───────────────────────── 토스증권 ─────────────────────────
 class Toss:
     def __init__(self, cid, secret):
@@ -395,6 +458,8 @@ def collect_live(cfg, state):
         rows.append({"sym": c, "name": c, "broker": "upbit", "ccy": "KRW", "qty": q, "price": price,
                      "avg": avg_all, "stk": sq, "day_rate": f(t.get("signed_change_rate")),
                      "day_pl": q * f(t.get("signed_change_price"))})
+
+    carry_us_prices(rows, state, now_kst())
 
     ov = cfg.get("cash_override") or {}
     return {
