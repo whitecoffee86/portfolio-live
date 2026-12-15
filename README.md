@@ -95,6 +95,7 @@ crontab -e
 | 토스 현금이 0으로 나옴 | 키 권한에 매수가능금액 조회가 빠졌을 수 있음 → `config.json`의 `cash_override`에 직접 입력 |
 | 대시보드에 "수집기 확인" 주황 칩 | 45분 넘게 새 데이터 없음 → `tail run.log` |
 | 비밀번호를 바꾸고 싶음 | `.env`의 `DASH_PASSPHRASE` 수정 → 다음 수집부터 새 비번 |
+| 서버 코드 업데이트 | 데이터 커밋을 하루 1개로 덮어쓰기 때문에 `git pull`이 '갈라진 브랜치' 오류를 낼 수 있어요 → `cd ~/portfolio-live && git fetch origin && git reset --hard origin/main` (`.env`·`config.json`·`state/`는 저장소에 없어 그대로 남아요) |
 
 ## 계산 방식
 
@@ -107,7 +108,8 @@ crontab -e
 
 ```
 index.html                 대시보드 (GitHub Pages)
-data/portfolio.enc.json    수집기가 15분마다 덮어씀 (암호문)
+data/portfolio.enc.json    수집기가 15분마다 덮어씀 (암호문). 저장소 기록은 하루 1개만 남김
+                           (같은 날 수집기 커밋은 맨 위 커밋을 덮어씀, 사람이 올린 커밋은 안 건드림. 끄려면 .env에 GH_SQUASH_DAILY=0)
 collector/collector.py     수집기
 collector/config.example.json · .env.example · setup.sh · requirements.txt
 ```
