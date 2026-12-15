@@ -2539,16 +2539,16 @@ function drawContrib(anim){
 }
 
 /* ── 🧾 오늘의 매수 영수증 ── */
-/* 매수 하루 = 한국 09:00 ~ 다음날 09:00 ('오늘' 손익과 같은 기준) → 밤사이 미국장 체결분이 그날 영수증에 들어가요 */
-const tday = ms => kday(ms-9*36e5);
+/* 매수 하루 = 뉴욕 20:00 ~ 다음날 뉴욕 20:00 (한국 10:00 겨울 / 09:00 서머타임, '오늘' 손익과 같은 기준) → 밤사이 미국장 체결분이 그날 영수증에 들어가요 */
+const tday = ms => kday(nine(ms));
 function renderReceipt(){
-  const today=tday(Date.parse(S._liveT||S.asof)), tr=(S.trades||{})[today]||{}, P=todayBuys().P.filter(x=>x.t>0||tr[x.sym]), wk=wday(today)%6===0;
+  const c0=nine(Date.parse(S._liveT||S.asof)), today=kday(c0), tr=(S.trades||{})[today]||{}, P=todayBuys().P.filter(x=>x.t>0||tr[x.sym]), wk=wday(today)%6===0;
   const rows=P.map(x=>{ const t=tr[x.sym], got=t?Math.max(t[1],0):0, isC=CRYPTO.has(x.sym);
     const st= x.a===0 ? (got>0?'✅':'💤') : got>=x.a*.9 ? '✅' : got>0 ? '🟡' : (wk&&!isC ? '🌙' : '⏳');
     return `<div class="rc-row"><span>${st}</span><span>${EMO[x.sym]||''} ${x.sym}${t&&t[0]>0?` <span class="pl">+${isC?t[0].toFixed(5):t[0].toFixed(2)}</span>`:''}</span><span class="pl">계획 ${man(x.a)}</span><b>${got?man(got):'—'}</b></div>`; }).join('');
   const got=Object.values(tr).reduce((s,v)=>s+Math.max(v[1],0),0), plan=P.reduce((s,x)=>s+x.a,0);
   const md2=d=>(+d.slice(5,7))+'/'+(+d.slice(8));
-  $('#rcptNote').innerHTML=md2(today)+' ('+WD[wday(today)]+')'+`<br><small>${md2(today)} 09:00 ~ ${md2(addDay(today,1))} 09:00</small>`;
+  $('#rcptNote').innerHTML=md2(today)+' ('+WD[wday(today)]+')'+`<br><small>${md2(today)} ${hm(c0)} ~ ${md2(addDay(today,1))} ${hm(nine(c0+27*36e5))}</small>`;
   $('#receipt').innerHTML=`${rows}<div class="rc-tot"><span>합계</span><span>${man(got)} / 계획 ${man(plan)}</span></div>
     <div class="rc-empty">${got?'✅ 계획대로 · 🟡 일부만 · ⏳ 아직 · 🌙 주말 휴장 · 💤 오늘 안 사는 날':'아직 오늘 매수가 감지되지 않았어요. 체결되면 15분 안에 여기 찍혀요.'}<br>🇺🇸 ETF는 그날 밤 미국장(한국 ${hm(usOpenBefore(Date.now())+864e5)} 개장) 체결분까지 다음날 09:00 전에 찍혀요</div>`;
   // 최근 2주 막대

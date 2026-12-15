@@ -970,7 +970,11 @@ def compute(raw, cfg, state, ts):
     curs = {h["sym"]: float(h.get("stk") or 0) for h in holds if h.get("stk")}
     prevq, prevs = state.get("qty"), state.get("stk_q", {})
     trades = state.setdefault("trades", {})
-    td = (ts - timedelta(hours=9)).date().isoformat()  # 매수 하루 = 09:00 ~ 다음날 09:00 (밤사이 미국장 체결분 포함)
+    # 매수 하루 = 뉴욕 20:00 ~ 다음날 뉴욕 20:00 (= 한국 10:00 겨울 / 09:00 서머타임, '오늘' 손익과 같은 기준)
+    # 날짜 이름은 그 하루가 시작된 한국 날짜. 밤사이 미국장 체결분은 그날 영수증에 들어감
+    from zoneinfo import ZoneInfo
+    _ny = ts.astimezone(ZoneInfo("America/New_York"))
+    td = (_ny.date() + timedelta(days=1 if _ny.hour >= 20 else 0)).isoformat()
     if prevq is not None:
         for sym in set(curq) | set(prevq):
             dq = curq.get(sym, 0) - prevq.get(sym, 0)
@@ -1111,9 +1115,52 @@ def encrypt(obj, passphrase, iters=210_000):
             "updated": obj["asof"]}
 
 
+BOT_PREFIXES = ("data: ", "monthly: ")   # 수집기·월간 요약이 남기는 커밋 메시지 머리
+
+
+def _gh(method, url, tok, **kw):
+    h = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
+    r = requests.request(method, url, headers=h, timeout=30, **kw)
+    if r.status_code >= 300:
+        raise RuntimeError(f"GitHub {method} 실패 {r.status_code}: {r.text[:200]}")
+    return r.json()
+
+
 def gh_put(path, content_bytes, message):
+    """파일 하나를 main에 올린다. 같은 날(KST) 수집기가 올린 커밋이 맨 위에 있으면
+    새 커밋을 쌓지 않고 그 커밋들을 하나로 덮어쓴다 → 데이터 판본은 하루 1개만 남음.
+    사람이 올린 코드 커밋은 절대 건드리지 않음(그 위에 새로 쌓음)."""
     repo, tok = os.environ["GH_REPO"], os.environ["GH_TOKEN"]
     branch = os.environ.get("GH_BRANCH", "main")
+    if os.environ.get("GH_SQUASH_DAILY", "1") == "0":
+        return _gh_put_contents(repo, tok, branch, path, content_bytes, message)
+    api = f"https://api.github.com/repos/{repo}/git"
+    today = f"{now_kst():%m-%d}"
+    for attempt in range(3):
+        head = _gh("GET", f"{api}/ref/heads/{branch}", tok)["object"]["sha"]
+        hc = _gh("GET", f"{api}/commits/{head}", tok)
+        base, squashed, c = head, 0, hc
+        # 맨 위에서부터 '오늘 날짜의 봇 커밋'인 동안 거슬러 올라감(보통 1개)
+        while (squashed < 20 and len(c["parents"]) == 1 and c["message"].startswith(BOT_PREFIXES)
+               and c["message"].split(" ", 2)[1:2] == [today]):
+            base = c["parents"][0]["sha"]
+            squashed += 1
+            c = _gh("GET", f"{api}/commits/{base}", tok)
+        blob = _gh("POST", f"{api}/blobs", tok,
+                   json={"content": base64.b64encode(content_bytes).decode(), "encoding": "base64"})["sha"]
+        tree = _gh("POST", f"{api}/trees", tok, json={"base_tree": hc["tree"]["sha"], "tree": [
+            {"path": path, "mode": "100644", "type": "blob", "sha": blob}]})["sha"]
+        new = _gh("POST", f"{api}/commits", tok, json={"message": message, "tree": tree, "parents": [base]})["sha"]
+        # 덮어쓰기 직전에 다시 확인: 그사이 누가 올렸으면 처음부터 다시
+        if _gh("GET", f"{api}/ref/heads/{branch}", tok)["object"]["sha"] != head:
+            continue
+        _gh("PATCH", f"{api}/refs/heads/{branch}", tok, json={"sha": new, "force": squashed > 0})
+        return
+    raise RuntimeError("GitHub 업로드 실패: main이 계속 바뀌어 덮어쓰기를 못 함")
+
+
+def _gh_put_contents(repo, tok, branch, path, content_bytes, message):
+    """예전 방식(커밋 하나씩 쌓기). GH_SQUASH_DAILY=0 일 때만 씀."""
     url = f"https://api.github.com/repos/{repo}/contents/{path}"
     h = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"}
     r = requests.get(url, headers=h, params={"ref": branch}, timeout=20)
