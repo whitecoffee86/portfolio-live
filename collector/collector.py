@@ -969,6 +969,9 @@ def compute(raw, cfg, state, ts):
     curq = {h["sym"]: round(h["qty"] - (h.get("stk") or 0), 8) for h in holds}  # 스테이킹분은 매수 기록에서 제외
     curs = {h["sym"]: float(h.get("stk") or 0) for h in holds if h.get("stk")}
     prevq, prevs = state.get("qty"), state.get("stk_q", {})
+    # 전량 매도한 종목은 holds 에서 빠져 지금 가격이 없어요 → 직전 실행의 가격으로 금액을 매김
+    # (예전엔 0원으로 기록돼 월간 종목 수익률이 −100%로 계산되고 '건너뜀' 처리됐음)
+    px_last = state.get("px_krw_last") or {}
     trades = state.setdefault("trades", {})
     # 매수 하루 = 뉴욕 20:00 ~ 다음날 뉴욕 20:00 (= 한국 10:00 겨울 / 09:00 서머타임, '오늘' 손익과 같은 기준)
     # 날짜 이름은 그 하루가 시작된 한국 날짜. 밤사이 미국장 체결분은 그날 영수증에 들어감
@@ -984,8 +987,9 @@ def compute(raw, cfg, state, ts):
             if abs(dq) > 1e-9:
                 day = trades.setdefault(td, {})
                 q0, k0 = day.get(sym, [0, 0])
-                day[sym] = [round(q0 + dq, 8), round(k0 + dq * px_krw.get(sym, 0))]
+                day[sym] = [round(q0 + dq, 8), round(k0 + dq * (px_krw.get(sym) or f(px_last.get(sym))))]
     state["qty"], state["stk_q"] = curq, curs
+    state["px_krw_last"] = {s_: round(v, 2) for s_, v in px_krw.items() if v}
     # 매수한 날 요약(영구 보관): {날짜: [ETF 매수 원화, 코인 매수 원화]} — trades는 400일만 남기지만
     # 업적 진열장(월간 출석·최장 연속 적립)과 농부 레벨은 처음부터의 기록이 필요해서 따로 남김
     try:
