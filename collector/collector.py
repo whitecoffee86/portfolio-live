@@ -828,13 +828,30 @@ def repair_order_pairs(cfg, state, ts):
         k = (n.date() + timedelta(days=1 if n.hour >= 20 else 0)).isoformat()
         return sum(max(f(v[1]), 0.0) for s_, v in (trades.get(k) or {}).items() if s_ not in ("BTC", "ETH"))
 
-    df, spans, n_pair, hold = {}, [], 0, None   # 날짜별 f 변화 / (시작, 끝, 묶인 돈)
+    df, moves, n_pair, hold = {}, [], 0, None   # 날짜별 f 변화 / 묶인 돈의 증감 (시각, 금액)
+    def shift(t, a):
+        df[day(t)] = df.get(day(t), 0) + a
+        moves.append((t, a))
+
+    # 잔고 조회가 잠깐 비었다 돌아온 것: 30분 안에 같은 금액이 -,+ 로 바로 이어짐
+    n_blip = 0
+    for i in range(len(old) - 1):
+        t0, t1 = _dt(old[i]["t"]), _dt(old[i + 1]["t"])
+        if left[i] < 0 and abs(left[i] + left[i + 1]) <= 100 and t1 - t0 <= timedelta(minutes=30):
+            shift(t0, -left[i])
+            shift(t1, left[i])
+            left[i], left[i + 1] = 0.0, left[i] + left[i + 1]
+            n_blip += 1
+
+    # 하룻밤 주문은 여러 번에 나눠 빠지고(20:15~21:15) 다른 묶음으로 체결돼요(00:00~00:30) → 기한이 같은 것끼리 묶어서 맞춤
+    groups = {}
     for i, x in enumerate(old):
-        a, t0 = -left[i], _dt(x["t"])
-        if a < thr:
-            continue
-        until, need, use = order_deadline(t0), a, []
-        for j in range(i + 1, len(old)):
+        if left[i] <= -thr:
+            groups.setdefault(order_deadline(_dt(x["t"])), []).append(i)
+    for until, neg in groups.items():
+        total = -sum(left[i] for i in neg)
+        need, use = total, []
+        for j in range(neg[0] + 1, len(old)):
             t1 = _dt(old[j]["t"])
             if t1 > until or need <= 0:
                 break
@@ -843,24 +860,22 @@ def repair_order_pairs(cfg, state, ts):
             take = left[j] if left[j] - need < thr else need   # 조금 넘는 건 시세 차이, 많이 넘으면 나머지는 진짜 입금
             use.append((j, take))
             need -= take
-        if use and need <= max(thr, 0.015 * a):
+        waiting = ts < until and not use   # 아직 주식을 기다리는 중 → 지금부터 order_hold 가 이어받음
+        if not waiting and not (use and need <= max(thr, 0.015 * total)):
+            continue
+        for i in neg:
+            shift(_dt(old[i]["t"]), -left[i])
+            left[i] = 0.0
+        for j, take in use:
+            shift(_dt(old[j]["t"]), -take)
+            left[j] -= take
+        if use:
             n_pair += 1
-            left[i] = 0.0
-            df[day(t0)] = df.get(day(t0), 0) + a
-            held, frm = a, t0
-            for j, take in use:
-                t1 = _dt(old[j]["t"])
-                spans.append((frm, t1, held))
-                left[j] -= take
-                df[day(t1)] = df.get(day(t1), 0) - take
-                held, frm = held - take, t1
-        elif ts < until and not use:   # 아직 주식을 기다리는 중 → 지금부터 order_hold 가 이어받음
-            left[i] = 0.0
-            df[day(t0)] = df.get(day(t0), 0) + a
-            spans.append((t0, None, a))
-            hold = {"a": (hold or {"a": 0.0})["a"] + a, "until": until.isoformat(timespec="minutes")}
+            moves.append((_dt(old[use[-1][0]]["t"]), -need))   # 남은 차이 = 수수료·시세(비용)
+        else:
+            hold = {"a": (hold or {"a": 0.0})["a"] + total, "until": until.isoformat(timespec="minutes")}
 
-    at = lambda t: sum(a for t0, t1, a in spans if t0 <= t and (t1 is None or t < t1))
+    at = lambda t: sum(a for t0, a in moves if t0 <= t)
     for hh in state.get("history", []):
         add = round(at(datetime.fromisoformat(hh["d"] + "T23:59:59+09:00")))
         if add:
@@ -878,7 +893,7 @@ def repair_order_pairs(cfg, state, ts):
             pv["total"] += hold["a"]
             pv["krw_cash"] = f(pv.get("krw_cash")) + hold["a"]
         state["order_hold"] = hold
-    return f"매수 대금이 출금으로 잡힌 {n_pair}쌍 정리" + (" · 대기 중 1건 이어받음" if hold else "")
+    return f"매수 대금이 출금으로 잡힌 {n_pair}일치 정리 · 잠깐 비었던 잔고 {n_blip}건" + (" · 대기 중인 대금 이어받음" if hold else "")
 
 
 def run_repairs(cfg, state, raw, ts):
