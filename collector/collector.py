@@ -15,7 +15,7 @@ API 키는 이 서버(.env)에만 있고, 대시보드에는 암호화된 결과
 
 과거 월별 기록: collector/history.csv (서버에만 둠) → 대시보드가 2025-04부터 이어서 보여줌
 """
-import argparse, base64, hashlib, json, os, sys, time, uuid
+import argparse, base64, copy, hashlib, json, os, sys, time, uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -75,6 +75,8 @@ CONFIG_PATCHES = [
 STATE_REPAIRS = [
     {"id": "2026-11-17-rebuy-split", "since": "2026-11-13T09:00:00+09:00",
      "why": "15분 안에 팔고 다른 수량으로 다시 산 리밸런싱(QQQM 등)이 '1주 매도'로 잡힘"},
+    {"id": "2026-12-25-order-hold", "kind": "order_pairs",
+     "why": "주식 모으기 대금이 먼저 빠지고 주식은 나중에 잡혀 출금(-)·입금(+) 한 쌍으로 기록됨"},
 ]
 
 
@@ -409,7 +411,7 @@ def collect_live(cfg, state):
         state["fx_hist_done"] = True
     # 체결 내역은 보유보다 '먼저' 받아요. 그 사이 체결이 끼면 이번 창은 평단 추정, 다음 창에선 '보유 그대로'라 무시 → 두 번 안 셈
     days = 4
-    for rp in STATE_REPAIRS:   # 아직 안 끝난 기록 보정이 있으면 그 시작일까지 넉넉히
+    for rp in (x for x in STATE_REPAIRS if x.get("since")):   # 아직 안 끝난 기록 보정이 있으면 그 시작일까지 넉넉히
         if not ((state.get("_repairs") or {}).get(rp["id"]) or {}).get("ok"):
             days = max(days, (now_kst() - datetime.fromisoformat(rp["since"])).days + 2)
     try:
@@ -811,6 +813,74 @@ def repair_replay(rp, cfg, state, raw, snaps=None):
             f" · 수수료 출금 오인 {len(drop)}건 정리")
 
 
+def repair_order_pairs(cfg, state, ts):
+    """지난 기록에서 '매수 대금 -'와 '주식 반영 +' 쌍을 지워요(order_hold 가 없던 때의 기록).
+    그 사이 날짜의 총자산·현금엔 묶여 있던 대금을 되돌려 하루 손익(총자산 변화 − 입출금)은 그대로예요.
+    쌍의 차이(수수료·시세, 보통 몇백 원)는 출금이 아니라 비용이 돼요. 기준가는 안 건드려요."""
+    thr = cfg.get("flow_threshold_krw", 3000)
+    old = sorted(state.get("flows", []), key=lambda x: _dt(x["t"]))
+    left = [f(x["a"]) for x in old]
+    trades = state.get("trades") or {}
+    day = lambda t: t.astimezone(KST).date().isoformat()
+
+    def etf_bought(t):   # t 가 속한 매수 하루(뉴욕 20:00 기준)의 미국 ETF 매수 금액
+        n = t.astimezone(NY)
+        k = (n.date() + timedelta(days=1 if n.hour >= 20 else 0)).isoformat()
+        return sum(max(f(v[1]), 0.0) for s_, v in (trades.get(k) or {}).items() if s_ not in ("BTC", "ETH"))
+
+    df, spans, n_pair, hold = {}, [], 0, None   # 날짜별 f 변화 / (시작, 끝, 묶인 돈)
+    for i, x in enumerate(old):
+        a, t0 = -left[i], _dt(x["t"])
+        if a < thr:
+            continue
+        until, need, use = order_deadline(t0), a, []
+        for j in range(i + 1, len(old)):
+            t1 = _dt(old[j]["t"])
+            if t1 > until or need <= 0:
+                break
+            if left[j] <= 0 or etf_bought(t1) < 0.9 * min(left[j], need):
+                continue
+            take = left[j] if left[j] - need < thr else need   # 조금 넘는 건 시세 차이, 많이 넘으면 나머지는 진짜 입금
+            use.append((j, take))
+            need -= take
+        if use and need <= max(thr, 0.015 * a):
+            n_pair += 1
+            left[i] = 0.0
+            df[day(t0)] = df.get(day(t0), 0) + a
+            held, frm = a, t0
+            for j, take in use:
+                t1 = _dt(old[j]["t"])
+                spans.append((frm, t1, held))
+                left[j] -= take
+                df[day(t1)] = df.get(day(t1), 0) - take
+                held, frm = held - take, t1
+        elif ts < until and not use:   # 아직 주식을 기다리는 중 → 지금부터 order_hold 가 이어받음
+            left[i] = 0.0
+            df[day(t0)] = df.get(day(t0), 0) + a
+            spans.append((t0, None, a))
+            hold = {"a": (hold or {"a": 0.0})["a"] + a, "until": until.isoformat(timespec="minutes")}
+
+    at = lambda t: sum(a for t0, t1, a in spans if t0 <= t and (t1 is None or t < t1))
+    for hh in state.get("history", []):
+        add = round(at(datetime.fromisoformat(hh["d"] + "T23:59:59+09:00")))
+        if add:
+            hh["v"] += add
+            hh["cash"] = hh.get("cash", 0) + add
+        if hh["d"] in df:
+            hh["f"] = round(hh.get("f", 0) + df[hh["d"]])
+    for it in state.get("intraday", []):
+        it["v"] += round(at(_dt(it["t"])))
+    state["flows"] = [{**x, "a": round(l)} for x, l in zip(old, left) if abs(l) >= 1]
+    if hold:
+        nav, pv = state.get("nav") or {}, state.get("nav_prev") or {}
+        if nav.get("units") and pv.get("total"):
+            nav["units"] *= 1 + hold["a"] / pv["total"]
+            pv["total"] += hold["a"]
+            pv["krw_cash"] = f(pv.get("krw_cash")) + hold["a"]
+        state["order_hold"] = hold
+    return f"매수 대금이 출금으로 잡힌 {n_pair}쌍 정리" + (" · 대기 중 1건 이어받음" if hold else "")
+
+
 def run_repairs(cfg, state, raw, ts):
     done = state.setdefault("_repairs", {})
     for rp in STATE_REPAIRS:
@@ -818,7 +888,15 @@ def run_repairs(cfg, state, raw, ts):
         if st.get("ok") or st.get("tries", 0) >= 3:
             continue
         try:
-            msg = repair_replay(rp, cfg, state, raw)
+            if rp.get("kind") == "order_pairs":
+                jsave(STATE / f"state.before-{rp['id']}.json", state)   # 되돌릴 수 있게 고치기 전 기록 보관
+                os.chmod(STATE / f"state.before-{rp['id']}.json", 0o600)
+                fixed = copy.deepcopy(state)       # 중간에 실패하면 원래 기록 그대로
+                msg = repair_order_pairs(cfg, fixed, ts)
+                state.update(fixed)
+                done = state["_repairs"]
+            else:
+                msg = repair_replay(rp, cfg, state, raw)
             done[rp["id"]] = {"ok": True, "at": ts.isoformat(timespec="minutes"), "msg": msg}
             print(f"  🛠️ 기록 다시 계산 {rp['id']}: {msg}")
         except Exception as e:
@@ -826,6 +904,51 @@ def run_repairs(cfg, state, raw, ts):
             st["err"] = str(e)[:200]
             done[rp["id"]] = st
             print(f"  ⚠️ 기록 다시 계산 {rp['id']} 실패({st['tries']}/3): {e}", file=sys.stderr)
+
+
+# ───────────────────────── 매수 대기금 ─────────────────────────
+def order_deadline(t):
+    """t 에 낸 미국 주식 주문이 늦어도 반영될 시각 = 다음 정규장 마감(뉴욕 16:00) + 2시간"""
+    n = t.astimezone(NY)
+    d = n.date()
+    while not us_trading_day(d) or n >= datetime(d.year, d.month, d.day, 16, tzinfo=NY):
+        d += timedelta(days=1)
+        n = datetime(d.year, d.month, d.day, tzinfo=NY)
+    return datetime(d.year, d.month, d.day, 18, tzinfo=NY)
+
+
+def order_hold(raw, cfg, state, ts):
+    """토스 현금은 '매수 가능 금액'이라 주식 모으기 주문이 들어가면 바로 줄지만, 주식은 체결 뒤에야 보유에 잡혀요.
+    그 사이 대금을 토스 원화에 되돌려 놓아(=주문에 묶인 내 돈) 출금·입금 한 쌍으로 잡히지 않게 해요.
+    다음 정규장이 끝나도 주식이 안 들어오면 그때 진짜 출금으로 풀려요. compute 전에 불러요."""
+    c, fx = raw["cash"], raw["fx"]["rate"]
+    thr = cfg.get("flow_threshold_krw", 3000)
+    krw, before = f(c["toss_krw"]), state.get("toss_krw_raw")
+    state["toss_krw_raw"] = krw
+    H = state.get("order_hold") or {}
+    held = f(H.get("a"))
+    prev, nav_prev = state.get("rz_prev"), state.get("nav_prev")
+    if before is not None and prev is not None and nav_prev:
+        now = {r["sym"]: r for r in raw["rows"] if r["ccy"] == "USD"}
+        dq = {s: f((now.get(s) or {}).get("qty")) - f((prev.get(s) or {}).get("qty"))
+              for s in set(now) | {k for k, v in prev.items() if v.get("ccy") == "USD"}}
+        sold = any(q < -1e-9 for q in dq.values())
+        bought = sum(q * now[s]["price"] * fx for s, q in dq.items() if q > 1e-9)
+        d_krw = krw - f(before)
+        gap = d_krw + (f(c["toss_usd"]) - f(nav_prev.get("usd_cash"))) * fx + bought   # 0 이면 현금과 주식이 맞게 오간 것
+        if held and bought and gap > 0:                       # 기다리던 주식이 들어옴
+            held -= min(gap, held)
+        elif held and not bought and abs(d_krw - held) <= max(100.0, 0.005 * held):   # 주문 취소로 그대로 돌아옴
+            held = 0.0
+        elif not sold and d_krw <= -thr and -gap >= thr + bought * 0.004:   # 돈만 빠지고 주식은 아직
+            held -= gap
+            H = {"until": order_deadline(ts).isoformat(timespec="minutes")}
+            print(f"  ⏳ 매수 대기금 {-gap:,.0f}원 (주식 반영 전, 출금 아님)")
+    if held < thr or ts >= _dt(H["until"]):   # 남은 몇백 원은 수수료·시세 차이 → 비용 / 기한이 지나면 진짜 출금
+        state.pop("order_hold", None)
+        return
+    state["order_hold"] = {"a": round(held, 2), "until": H["until"]}
+    c["toss_krw"] = krw + held
 
 
 # ───────────────────────── 계산 ─────────────────────────
@@ -1207,6 +1330,10 @@ def main():
     raw = collect_mock(cfg, state) if a.mock else collect_live(cfg, state)
     if not a.mock:
         run_repairs(cfg, state, raw, ts)   # 실패해도 수집은 그대로(상태는 다 계산한 뒤에만 바꿈)
+    try:
+        order_hold(raw, cfg, state, ts)
+    except Exception as e:   # 실패해도 수집은 그대로(예전처럼 입출금으로 잡힐 뿐)
+        print(f"  ⚠️ 매수 대기금 계산 건너뜀: {e}", file=sys.stderr)
     snap = compute(raw, cfg, state, ts)
     jsave(state_path, state)
     os.chmod(state_path, 0o600)
