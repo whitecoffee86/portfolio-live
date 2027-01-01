@@ -1028,6 +1028,21 @@ h2{display:flex;align-items:center;gap:.5em;font-size:23px}
 }
 @media (max-width:374px){ .brand b{font-size:15.5px} .top-right .tbtn{width:2rem;height:2rem;font-size:13px} }
 
+/* 📱 폴드 펼친 가로·태블릿(880~1199px): 탭 글자가 세로로 꺾이지 않게 한 줄로, 오른쪽은 아이콘 위주로 */
+.tabbar button{white-space:nowrap}
+@media (min-width:880px) and (max-width:1199px){
+  .top-row{gap:10px}
+  .brand b{font-size:19px}
+  .tabbar{gap:2px;min-width:0}
+  .tabbar button{flex:1 1 auto;padding:9px 8px;gap:5px}
+  .top-right{gap:6px}
+  .top-right #status{white-space:nowrap;font-size:13px}
+  .top-right .tbtn{width:2.4rem;min-width:0;height:2.4rem;padding:0}
+  .top-right .cast-t{display:none}
+}
+@media (min-width:880px) and (max-width:1399px){ #status .m-hide{display:none} }   /* 상태는 점 색 + 시간만 */
+@media (min-width:880px) and (max-width:1049px){ #fxChip{display:none} }   /* 환율은 바로 아래 흐르는 띠에 있음 */
+
 /* 📱↔️ 폰 가로 모드: 위아래 공간이 좁으니 상단 바는 스크롤과 함께 올라가고, 하단 탭바는 한 줄로 얇게 */
 @media (orientation:landscape) and (max-height:520px){
   .topbar{position:relative!important;top:auto!important}
