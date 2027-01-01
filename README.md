@@ -1,17 +1,17 @@
 # 🌳 장기포트 라이브 — 세팅 가이드
 
-토스증권(미국 ETF) + 업비트(BTC·ETH) 잔고를 15분마다 읽어서, 비밀번호로 암호화한 뒤 GitHub Pages 대시보드에 올리는 구조예요.
+토스증권(미국 ETF) + 업비트(BTC·ETH) 잔고를 15분마다 읽어서 GitHub Pages 대시보드에 올리는 구조예요.
 
 ```
 [오라클 무료 VM · 고정 IP]  ──15분마다──▶  토스 Open API / 업비트 Open API
         │  collector.py  (API 키는 여기에만)
-        ▼  AES 암호화
-[GitHub: portfolio-live/data/portfolio.enc.json]
         ▼
-[whitecoffee86.github.io/portfolio-live]  ← 휴대폰에서 비밀번호로 열기
+[GitHub: portfolio-live/data/portfolio.json]
+        ▼
+[whitecoffee86.github.io/portfolio-live]  ← 휴대폰에서 바로 열기
 ```
 
-저장소는 공개여도 괜찮아요. 올라가는 건 암호문뿐이고, 비밀번호 없이는 금액이 안 보여요.
+⚠️ 저장소와 대시보드는 공개예요. 2027-01-01부터 암호화 없이 올려서 잔고·수량·입출금·매매 기록을 누구나 볼 수 있어요. API 키는 서버 `.env`에만 있어요.
 
 ---
 
@@ -62,7 +62,7 @@ cd portfolio-live/collector && bash setup.sh
 ## 5. .env · config.json 채우기
 
 ```bash
-nano .env          # 키 4개, DASH_PASSPHRASE(대시보드 비번), GH_TOKEN
+nano .env          # 키 4개, GH_TOKEN
 nano config.json   # 목표비중·월 적립금·이사 목표·원화 원금
 ```
 
@@ -81,7 +81,7 @@ crontab -e
 ```
 */15 * * * * cd ~/portfolio-live/collector && /usr/bin/python3 collector.py >> run.log 2>&1
 ```
-이제 `https://whitecoffee86.github.io/portfolio-live/` 를 열고 비밀번호 입력 → 끝.
+이제 `https://whitecoffee86.github.io/portfolio-live/` 를 열면 끝.
 홈 화면에 추가하면 앱처럼 쓸 수 있어요.
 
 ---
@@ -94,7 +94,6 @@ crontab -e
 | `업비트: no_authorization_ip` | 업비트 > Open API 관리 > **[변경]** 으로 허용 IP 수정 |
 | 토스 현금이 0으로 나옴 | 키 권한에 매수가능금액 조회가 빠졌을 수 있음 → `config.json`의 `cash_override`에 직접 입력 |
 | 대시보드에 "수집기 확인" 주황 칩 | 45분 넘게 새 데이터 없음 → `tail run.log` |
-| 비밀번호를 바꾸고 싶음 | `.env`의 `DASH_PASSPHRASE` 수정 → 다음 수집부터 새 비번 |
 | 서버 코드 업데이트 | 데이터 커밋을 하루 1개로 덮어쓰기 때문에 `git pull`이 '갈라진 브랜치' 오류를 낼 수 있어요 → `cd ~/portfolio-live && git fetch origin && git reset --hard origin/main` (`.env`·`config.json`·`state/`는 저장소에 없어 그대로 남아요) |
 
 ## 계산 방식
@@ -109,7 +108,7 @@ crontab -e
 
 ```
 index.html                 대시보드 (GitHub Pages)
-data/portfolio.enc.json    수집기가 15분마다 덮어씀 (암호문). 저장소 기록은 하루 1개만 남김
+data/portfolio.json        수집기가 15분마다 덮어씀 (암호화 없음). 저장소 기록은 하루 1개만 남김
                            (같은 날 수집기 커밋은 맨 위 커밋을 덮어씀, 사람이 올린 커밋은 안 건드림. 끄려면 .env에 GH_SQUASH_DAILY=0)
 collector/collector.py     수집기
 collector/config.example.json · .env.example · setup.sh · requirements.txt

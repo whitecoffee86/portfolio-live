@@ -3,9 +3,9 @@
 WhiteCoffee 장기 포트 라이브 수집기
 - 토스증권 Open API(미국 ETF) + 업비트 Open API(BTC/ETH) 잔고를 읽어
 - NAV(좌수법) 기준가, 환율 분해, 낙폭을 계산하고
-- 비밀번호로 암호화한 JSON 한 개(data/portfolio.enc.json)를 GitHub에 올립니다.
+- JSON 한 개(data/portfolio.json)를 GitHub에 올립니다. 2027-01-01부터 암호화하지 않아요(누구나 볼 수 있음).
 
-API 키는 이 서버(.env)에만 있고, 대시보드에는 암호화된 결과만 올라갑니다.
+API 키는 이 서버(.env)에만 있고, 대시보드에는 계산 결과만 올라갑니다.
 
 실행:
   python3 collector.py            # 실제 수집 + GitHub 푸시
@@ -1190,7 +1190,7 @@ def _num(x):
 
 def load_past(cfg, state):
     """라이브 수집 전 월말 기록을 읽어 같은 기준가(좌수법)로 이어 붙임.
-    history.csv 는 서버에만 두고(깃허브에 안 올라감) 결과는 다른 데이터와 같이 암호화돼요.
+    history.csv 는 서버에만 두고(깃허브에 안 올라감) 월말 금액은 계산 결과에 포함돼 공개돼요.
     열: 월(YYYY-MM), 기말자산, 입출금, 코스피, S&P500  — 첫 달 입출금 = 시작 원금"""
     p = ROOT / cfg.get("history_file", "history.csv")
     if not p.exists():
@@ -1242,15 +1242,7 @@ def load_past(cfg, state):
                                    "principal": last["p"] + round(gap_flow), "live_start_total": round(t0)}}
 
 
-# ───────────────────────── 암호화 & 업로드 ─────────────────────────
-def encrypt(obj, passphrase, iters=210_000):
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    salt, iv = os.urandom(16), os.urandom(12)
-    key = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, iters, 32)
-    ct = AESGCM(key).encrypt(iv, json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), None)
-    b = lambda x: base64.b64encode(x).decode()
-    return {"v": 1, "kdf": "PBKDF2-SHA256", "iter": iters, "salt": b(salt), "iv": b(iv), "ct": b(ct),
-            "updated": obj["asof"]}
+# ───────────────────────── 업로드 ─────────────────────────
 
 
 BOT_PREFIXES = ("data: ", "monthly: ")   # 수집기·월간 요약이 남기는 커밋 메시지 머리
@@ -1317,7 +1309,6 @@ def main():
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--no-push", action="store_true")
     ap.add_argument("--check", action="store_true")
-    ap.add_argument("--plain", action="store_true", help="암호화 안 한 JSON도 로컬에 저장(디버그)")
     a = ap.parse_args()
 
     load_env()
@@ -1353,22 +1344,15 @@ def main():
     jsave(state_path, state)
     os.chmod(state_path, 0o600)
 
-    pw = os.environ.get("DASH_PASSPHRASE") or ("demo" if a.mock else None)
-    if not pw:
-        sys.exit("DASH_PASSPHRASE 가 .env에 없어요.")
-    enc = encrypt(snap, pw)
     OUT.mkdir(exist_ok=True)
-    name = "portfolio.mock.enc.json" if a.mock else "portfolio.enc.json"
-    jsave(OUT / name, enc)
-    if a.plain:
-        jsave(OUT / name.replace(".enc", ".plain"), snap)
+    jsave(OUT / ("portfolio.mock.json" if a.mock else "portfolio.json"), snap)
 
     print(f"[{ts:%m-%d %H:%M}] 총 {snap['total_krw']:,}원 | 기준가 {snap['nav']['unit']:.2f} "
           f"| 낙폭 {snap['nav']['dd']*100:.1f}% | 환율 {snap['fx']['rate']:.1f}"
           + (f" | 과거 {len(snap['past'])}개월 연결(누적 기준가 {snap['nav']['unit']*snap['long']['scale']:.1f})" if snap.get('past') else ""))
 
     if not a.no_push and not a.mock:
-        gh_put("data/portfolio.enc.json", json.dumps(enc).encode(), f"data: {ts:%m-%d %H:%M}")
+        gh_put("data/portfolio.json", json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), f"data: {ts:%m-%d %H:%M}")
         print("  ↑ GitHub 업로드 완료")
 
 
