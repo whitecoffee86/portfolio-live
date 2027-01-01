@@ -1239,7 +1239,6 @@ h2{display:flex;align-items:center;gap:.5em;font-size:23px}
           <span class="chip" id="fxChip">💱 -</span>
           <button class="tbtn" id="castBtn" aria-pressed="false" title="총자산·잔고는 %로만 보여줘요">🎥<span class="cast-t"> 방송</span></button>
           <button class="tbtn" id="themeBtn" title="테마: 자동 → 라이트 → 다크">🌗<span class="cast-t" id="themeTxt"> 자동</span></button>
-          <button class="tbtn" id="lockBtn" title="이 기기에서 비밀번호 잊기">🔒</button>
         </div>
       </div>
       <div class="tape" aria-hidden="true"><div class="tape-in" id="tape"></div></div>
@@ -3409,11 +3408,10 @@ async function openDash(pw, enc, demo){
 $('#lockForm').addEventListener('submit', async e=>{
   e.preventDefault(); $('#err').textContent=''; const pw=$('#pw').value, enc=await fetchEnc();
   if(!enc){ $('#err').textContent='아직 수집기 데이터가 없어요. 샘플로 먼저 둘러보세요.'; return; }
-  try{ await openDash(pw,enc,false); if($('#remember').checked) store.set('wc_pw',pw); }
+  try{ await openDash(pw,enc,false); if($('#remember').checked){ store.set('wc_pw',pw); navigator.storage?.persist?.().catch(()=>{}); } }
   catch(err){ $('#err').textContent='비밀번호가 맞지 않아요. 수집기 .env의 DASH_PASSPHRASE와 같아야 해요.'; const c=$('#lockForm'); c.classList.remove('shake'); void c.offsetWidth; c.classList.add('shake'); }
 });
 $('#demoBtn').addEventListener('click', ()=>openDash('demo',DEMO_ENC,true));
-$('#lockBtn').addEventListener('click', ()=>{ store.del('wc_pw'); location.reload(); });
 $('#castBtn').addEventListener('click', ()=>{ CAST=!CAST; store.set('wc_cast',CAST?'1':'0'); renderAll(false); });
 $('#tabbar').addEventListener('click', e=>{ const b=e.target.closest('[data-v]'); if(!b) return; if(b.dataset.v!==VIEW) setTab(b.dataset.v); else window.scrollTo({top:0,behavior:RM?'auto':'smooth'}); });   // 지금 탭을 한 번 더 누르면 맨 위로
 $('#tabbar').addEventListener('keydown', e=>{ if(!['ArrowLeft','ArrowRight'].includes(e.key)) return; const t=$$('#tabbar [role=tab]'), i=t.findIndex(b=>b.dataset.v===VIEW), n=t[(i+(e.key==='ArrowRight'?1:t.length-1))%t.length]; n.focus(); setTab(n.dataset.v); });
@@ -3493,7 +3491,7 @@ setInterval(async ()=>{
 
 (async ()=>{
   const saved=store.get('wc_pw'), enc=await fetchEnc();
-  if(enc&&saved){ try{ await openDash(saved,enc,false); return; }catch(e){ store.del('wc_pw'); } }
+  if(enc&&saved){ try{ await openDash(saved,enc,false); return; }catch(e){ if(e&&e.name==='OperationError') store.del('wc_pw'); } }   // 비밀번호가 틀렸을 때만 지움(화면 오류로는 안 지움)
   if(!enc&&DEMO_ENC) await openDash('demo',DEMO_ENC,true);
 })();
 </script>
