@@ -108,9 +108,11 @@ def summarize_month(m, hist, trades, cfg, pxlog, past_info):
 
     # ── 종목별 수익률(%) — 가격 기록이 월초부터 있으면 가격으로, 없으면 평가액·매매로 추정
     syms = sorted(set((pts[-1].get("w") or {})) | set((base.get("w") or {})))
-    pxd = sorted(k for k in pxlog if k <= pts[-1]["d"])
-    px_start = next((pxlog[k] for k in reversed(pxd) if k <= base["d"]), None)
-    px_end = pxlog.get(pts[-1]["d"]) or (pxlog[pxd[-1]] if pxd else None)
+    # 가격은 '월초 기준일'과 '마지막 날' 기록이 둘 다 정확히 있을 때만 써요.
+    # 예전엔 기준일 기록이 없으면 그보다 앞선 아무 날짜를 가져와서, 12월 초에 11/2 가격이 시작가로 잡혀
+    # 3일 만에 BTC −24% 같은 값이 나왔어요(가격 기록이 11/2 하루 뒤 12/1부터 쌓였음). 없으면 평가액·매매로 추정.
+    px_start = pxlog.get(base["d"])
+    px_end = pxlog.get(pts[-1]["d"])
     hold = []
     for s in syms:
         r, how = None, None
@@ -157,6 +159,11 @@ def summarize_month(m, hist, trades, cfg, pxlog, past_info):
     peak = f(cfg.get("nav_peak_seed"), 0)
     for x in before:
         peak = max(peak, x["u"])
+    # 라이브 전 월말 기록(history.csv)의 최고 기준가도 넣어요 — 대시보드 🛡️ 낙폭·블로그 결산글과 같은 '역대 고점' 기준.
+    # (빼면 라이브 시작 뒤 고점만 봐서 11월 영상이 −12.6%, 블로그가 −18.7%로 달랐어요)
+    _past, _long = past_info.get("past"), past_info.get("long")
+    if _past and _long and _long.get("scale"):
+        peak = max(peak, max(f(p.get("u")) for p in _past) / _long["scale"])
     new_highs, mdd, mdd_d = 0, 0.0, None
     for x in pts:
         if x["u"] > peak + 1e-9:
